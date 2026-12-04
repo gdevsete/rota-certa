@@ -1,6 +1,7 @@
 import { randomBytes, randomInt } from "node:crypto";
 import { NextRequest } from "next/server";
 import { cpfHash, isAdminCredentialsValid, validCpfShape, type Stop } from "@/lib/domain";
+import { isAdminIpAllowed } from "@/lib/admin-ip";
 import { ADMIN_SESSION_COOKIE, createAdminSession, isAdminSessionValid } from "@/lib/admin-session";
 import { getSupabase } from "@/lib/supabase";
 export const dynamic = "force-dynamic";
@@ -36,6 +37,7 @@ export async function POST(request: NextRequest) {
     if (photo instanceof File) driverPhoto = photo;
   } else input = await request.json().catch(() => null);
   if (input?.action === "admin-login") {
+    if (!isAdminIpAllowed(request.headers)) return json({ error: "Acesso não permitido." }, 403);
     if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) {
       return json({ error: "Configure ADMIN_EMAIL e ADMIN_PASSWORD para habilitar o acesso administrativo." }, 503);
     }
@@ -50,7 +52,9 @@ export async function POST(request: NextRequest) {
     });
   }
   if (input?.action === "admin-session") {
-    return json({ authenticated: isAdminSessionValid(request.cookies.get(ADMIN_SESSION_COOKIE)?.value) });
+    return json({
+      authenticated: isAdminIpAllowed(request.headers) && isAdminSessionValid(request.cookies.get(ADMIN_SESSION_COOKIE)?.value),
+    });
   }
   if (input?.action === "admin-logout") {
     const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
@@ -69,6 +73,7 @@ export async function POST(request: NextRequest) {
     if (!data?.length) return json({ error: "Não foi possível confirmar o acesso a esta entrega." }, 404);
     return json({ shipments: data });
   }
+  if (!isAdminIpAllowed(request.headers)) return json({ error: "Acesso não permitido." }, 403);
   if (!input || !isAdminSessionValid(request.cookies.get(ADMIN_SESSION_COOKIE)?.value)) {
     return json({ error: "Entre com seu e-mail e senha para continuar." }, 401);
   }
