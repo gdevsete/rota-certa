@@ -41,6 +41,8 @@ Sem credenciais do Supabase, a tela de demonstração continua disponível, mas 
 
 O mapa usa tiles do OpenStreetMap com atribuição visível. As rotas são solicitadas ao serviço público de demonstração OSRM, e cidades fora da lista de sugestões são encontradas pelo Nominatim. Esses endpoints públicos são úteis para protótipo, mas não oferecem garantia de disponibilidade ou capacidade para uso comercial. Antes de divulgar o serviço a muitos clientes, configure um provedor de mapas, geocodificação e rotas com SLA e revise seus termos e custos. Consulte as políticas de tiles do [OpenStreetMap](https://operations.osmfoundation.org/policies/tiles/) e a documentação do [OSRM](https://project-osrm.org/docs/v5.24.0/api/).
 
+O cadastro pesquisa os 5.571 municípios listados pela API de localidades do [IBGE](https://servicodados.ibge.gov.br/api/v1/localidades/municipios) e calcula sugestões de paradas próximas ao trajeto rodoviário. As coordenadas das sedes municipais vêm do conjunto [Municípios Brasileiros](https://github.com/kelvins/Municipios-Brasileiros), distribuído sob a licença MIT, incluída em `lib/municipality-data-license.txt`. As sugestões são estimativas; revise as paradas antes de salvar a entrega.
+
 ## Escopo atual
 
 - A posição, as paradas e a previsão são estimadas usando estrada real e duração prevista; o caminhão não representa a localização GPS em tempo real de um veículo.

@@ -7,6 +7,7 @@ import { ArrowRight, CalendarDays, Check, Gauge, MapPin, Package, Plus, Search, 
 import type { Shipment, Stop } from "@/lib/domain";
 
 type City = { name: string; coordinates: [number, number] };
+type MunicipalityOption = { name: string; uf: string; label: string; coordinates: [number, number] };
 const CITIES: City[] = [
   { name: "Sapiranga, RS", coordinates: [-50.995, -29.638] },
   { name: "Curitiba, PR", coordinates: [-49.271, -25.429] },
@@ -14,10 +15,14 @@ const CITIES: City[] = [
   { name: "Campo Grande, MS", coordinates: [-54.620, -20.469] },
   { name: "Cuiabá, MT", coordinates: [-56.097, -15.601] },
   { name: "Porto Velho, RO", coordinates: [-63.900, -8.760] },
-  { name: "Rio Branco, AC", coordinates: [-67.824, -9.975] }
+  { name: "Rio Branco, AC", coordinates: [-67.824, -9.975] },
+  { name: "São Paulo, SP", coordinates: [-46.6333, -23.5505] }
 ];
 const STOP_NAMES = ["Curitiba, PR", "Cascavel, PR", "Campo Grande, MS", "Porto Velho, RO"];
 const city = (name: string) => CITIES.find((c) => c.name === name) || CITIES[0];
+function normalizedCityName(name: string) {
+  return name.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
 const sampleStops: Stop[] = STOP_NAMES.map((name, i) => ({ ...city(name), dwell_minutes: [120, 180, 60, 240][i] }));
 const sample: Shipment = {
   tracking_code: "RC-2849-BR", customer_name: "Ana Souza", origin_name: "Sapiranga, RS", destination_name: "Rio Branco, AC",
@@ -131,6 +136,11 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
   const [driverPhoto, setDriverPhoto] = useState<File | null>(null);
   const [driverPhotoPreview, setDriverPhotoPreview] = useState("");
   const [form, setForm] = useState({ customerName: "", cpf: "", driverName: "Marcos Oliveira", origin: "Sapiranga, RS", destination: "Rio Branco, AC", stops: [...STOP_NAMES] }); const [stopDraft, setStopDraft] = useState("");
+  const [originOptions, setOriginOptions] = useState<MunicipalityOption[]>([]);
+  const [destinationOptions, setDestinationOptions] = useState<MunicipalityOption[]>([]);
+  const [stopOptions, setStopOptions] = useState<MunicipalityOption[]>([]);
+  const [routeSuggestions, setRouteSuggestions] = useState<MunicipalityOption[]>([]);
+  const [suggestionsBusy, setSuggestionsBusy] = useState(false);
   const [adminEmail, setAdminEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [created, setCreated] = useState("");
@@ -177,6 +187,81 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
     });
     return () => { active = false; };
   }, [adminRoute]);
+
+  useEffect(() => {
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const search = async (query: string) => {
+          if (query.trim().length < 2) return [];
+          const response = await fetch("/api/municipalities?q=" + encodeURIComponent(query));
+          const body: { municipalities: MunicipalityOption[]; error?: string } = await response.json();
+          if (!response.ok) throw new Error(body.error || "Não foi possível buscar municípios.");
+          return body.municipalities;
+        };
+        const [origins, destinations, stops] = await Promise.all([
+          search(form.origin),
+          search(form.destination),
+          search(stopDraft),
+        ]);
+        if (active) {
+          setOriginOptions(origins);
+          setDestinationOptions(destinations);
+          setStopOptions(stops);
+        }
+      } catch (error) {
+        if (active) setMessage(error instanceof Error ? error.message : "Não foi possível buscar municípios.");
+      }
+    }, 250);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [form.origin, form.destination, stopDraft]);
+
+  useEffect(() => {
+    const origin = originOptions.find((option) => normalizedCityName(option.label) === normalizedCityName(form.origin));
+    const destination = destinationOptions.find((option) => normalizedCityName(option.label) === normalizedCityName(form.destination));
+    if (!origin || !destination) {
+      setRouteSuggestions([]);
+      setSuggestionsBusy(false);
+      return;
+    }
+
+    let active = true;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setSuggestionsBusy(true);
+      setMessage("");
+      try {
+        const response = await fetch("/api/route-suggestions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ origin: origin.label, destination: destination.label }),
+          signal: controller.signal,
+        });
+        const body: { suggestions: MunicipalityOption[]; error?: string } = await response.json();
+        if (!response.ok) throw new Error(body.error || "Não foi possível sugerir paradas para esta rota.");
+        if (active) {
+          setRouteSuggestions(body.suggestions);
+          setForm((old) => ({
+            ...old,
+            stops: body.suggestions.map((suggestion) => suggestion.label),
+          }));
+        }
+      } catch (error) {
+        if (active && !controller.signal.aborted) {
+          setRouteSuggestions([]);
+          setForm((old) => ({ ...old, stops: [] }));
+          setMessage(error instanceof Error ? error.message : "Não foi possível sugerir paradas para esta rota.");
+        }
+      } finally {
+        if (active) setSuggestionsBusy(false);
+      }
+    }, 500);
+    return () => {
+      active = false;
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [form.origin, form.destination, originOptions, destinationOptions]);
 
   useEffect(() => {
     let done = false;
@@ -341,6 +426,13 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
     finally { setBusy(false); }
   }
   function toggleStop(name: string) { setForm((old) => ({ ...old, stops: old.stops.includes(name) ? old.stops.filter((x) => x !== name) : [...old.stops, name] })); }
+  function updateEndpoint(field: "origin" | "destination", value: string) {
+    setForm((old) => {
+      return { ...old, [field]: value, stops: [] };
+    });
+    setRouteSuggestions([]);
+    setStopDraft("");
+  }
 
   return <main>
     <header className="topbar">
@@ -359,10 +451,10 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
     {adminRoute ? admin ? <section className="admin-layout">
       <form className="admin-form" onSubmit={create}><div className="panel-title"><div><span className="eyebrow">NOVA VIAGEM</span><h2>Criar rastreamento</h2></div><span className="secure">● Seguro</span></div>
         <div className="form-grid"><label>Nome do cliente<input required value={form.customerName} onChange={(e) => setForm({ ...form, customerName: e.target.value })} placeholder="Ex.: Ana Souza"/></label><label>CPF do destinatário<input required value={form.cpf} onChange={(e) => setForm({ ...form, cpf: e.target.value })} placeholder="000.000.000-00" inputMode="numeric"/></label></div>
-        <div className="form-grid"><label>Ponto de saída<input list="city-list" required value={form.origin} onChange={(e) => setForm({ ...form, origin: e.target.value })} placeholder="Cidade, UF"/></label><label>Destino final<input list="city-list" required value={form.destination} onChange={(e) => setForm({ ...form, destination: e.target.value })} placeholder="Cidade, UF"/></label><datalist id="city-list">{CITIES.map((c) => <option key={c.name} value={c.name}/>)}</datalist></div>
+        <div className="form-grid"><label>Ponto de saída<input list="origin-city-list" required value={form.origin} onChange={(e) => updateEndpoint("origin", e.target.value)} placeholder="Pesquise município e UF"/><datalist id="origin-city-list">{originOptions.map((option) => <option key={option.label} value={option.label}/>)}</datalist></label><label>Destino final<input list="destination-city-list" required value={form.destination} onChange={(e) => updateEndpoint("destination", e.target.value)} placeholder="Pesquise município e UF"/><datalist id="destination-city-list">{destinationOptions.map((option) => <option key={option.label} value={option.label}/>)}</datalist></label></div>
         <label>Nome do motorista<input required value={form.driverName} onChange={(e) => setForm({ ...form, driverName: e.target.value })} placeholder="Nome do motorista"/></label>
         <div className="photo-field"><label>Foto do motorista<input type="file" accept="image/jpeg,image/png,image/webp" onChange={(e) => setDriverPhoto(e.target.files?.[0] || null)}/></label>{driverPhotoPreview && <img className="photo-preview" src={driverPhotoPreview} alt="Prévia da foto do motorista"/>}</div><small className="form-hint">JPEG, PNG ou WebP · máximo 4 MB</small>
-        <div className="stops"><div className="stop-title">Paradas sugeridas no caminho <span>SUGESTÃO DE ROTA</span></div><div className="stop-grid">{CITIES.filter((c) => c.name !== form.origin && c.name !== form.destination).map((c) => <button type="button" key={c.name} className={form.stops.includes(c.name) ? "chosen" : ""} onClick={() => toggleStop(c.name)}><span>{form.stops.includes(c.name) ? <Check size={12}/> : ""}</span>{c.name}</button>)}</div><div className="custom-stop"><input list="city-list" value={stopDraft} onChange={(e) => setStopDraft(e.target.value)} placeholder="Adicionar outra cidade e UF"/><button type="button" disabled={!stopDraft.trim() || form.stops.includes(stopDraft.trim())} onClick={() => { setForm({ ...form, stops: [...form.stops, stopDraft.trim()] }); setStopDraft(""); }}><Plus size={14}/>Adicionar</button></div><div className="selected-stops">{form.stops.map((name) => <button type="button" key={name} onClick={() => toggleStop(name)}>{name}<X size={12}/></button>)}</div><small>As paradas escolhidas entram na rota. Também é possível informar outra cidade.</small></div>
+        <div className="stops"><div className="stop-title">Cidades intermediárias da rota <span>{suggestionsBusy ? "CALCULANDO" : "SUGESTÃO DE ROTA"}</span></div><div className="stop-grid">{suggestionsBusy ? <small>Buscando municípios ao longo das estradas…</small> : routeSuggestions.length ? routeSuggestions.map((option) => <button type="button" key={option.label} className={form.stops.includes(option.label) ? "chosen" : ""} onClick={() => toggleStop(option.label)}><span>{form.stops.includes(option.label) ? <Check size={12}/> : ""}</span>{option.label}</button>) : <small>Selecione origem e destino na lista de municípios para ver as sugestões.</small>}</div><div className="custom-stop"><input list="stop-city-list" value={stopDraft} onChange={(e) => setStopDraft(e.target.value)} placeholder="Pesquisar qualquer município para adicionar"/><datalist id="stop-city-list">{stopOptions.map((option) => <option key={option.label} value={option.label}/>)}</datalist><button type="button" disabled={!stopDraft.trim() || form.stops.includes(stopDraft.trim())} onClick={() => { setForm({ ...form, stops: [...form.stops, stopDraft.trim()] }); setStopDraft(""); }}><Plus size={14}/>Adicionar</button></div><div className="selected-stops">{form.stops.map((name) => <button type="button" key={name} onClick={() => toggleStop(name)}>{name}<X size={12}/></button>)}</div><small>Pesquise qualquer município brasileiro como parada; as sugestões são calculadas pela rota rodoviária.</small></div>
         {created && <div className="created"><Check size={16}/>Rastreamento criado: <b>{created}</b><small>Envie o link exclusivo ao cliente e peça a confirmação do CPF.</small><a className="shipment-link" href={"/rastreio/" + encodeURIComponent(created)} target="_blank" rel="noreferrer">Abrir página do cliente</a><button type="button" className="copy-link" onClick={copyShipmentLink}>{linkCopied ? "Link copiado" : "Copiar link exclusivo"}</button></div>}
         <button className="primary full" disabled={busy}>{busy ? "Calculando e salvando…" : "Criar entrega e gerar código"}<ArrowRight size={17}/></button>
         <p className="fineprint">A viagem fica salva no Supabase. Ao consultar depois, o rastreamento retoma o ponto correspondente à data de início.</p>

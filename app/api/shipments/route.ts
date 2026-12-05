@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { cpfHash, isAdminCredentialsValid, validCpfShape, type Stop } from "@/lib/domain";
 import { isAdminIpAllowed } from "@/lib/admin-ip";
 import { ADMIN_SESSION_COOKIE, createAdminSession, isAdminSessionValid } from "@/lib/admin-session";
+import { findBrazilianMunicipality } from "@/lib/municipalities";
 import { getSupabase } from "@/lib/supabase";
 export const dynamic = "force-dynamic";
 export const maxDuration = 240;
@@ -12,8 +13,12 @@ const PHOTO_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "we
 function json(data: unknown, status = 200, headers: Record<string, string> = {}) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store", ...headers } });
 }
+const DATABASE_CONFIGURATION_ERROR =
+  "Banco não configurado: confira NEXT_PUBLIC_SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY nas variáveis da Vercel e faça um novo deploy.";
 async function resolvePoint(point: GeoInput): Promise<GeoInput & { coordinates: [number, number] }> {
   if (point.coordinates && point.coordinates.length === 2 && point.coordinates.every(Number.isFinite)) return { name: point.name.trim(), coordinates: point.coordinates };
+  const municipality = findBrazilianMunicipality(point.name);
+  if (municipality) return { name: municipality.label, coordinates: municipality.coordinates };
   const email = process.env.NOMINATIM_EMAIL;
   const url = new URL("https://nominatim.openstreetmap.org/search");
   url.searchParams.set("format", "jsonv2"); url.searchParams.set("limit", "1"); url.searchParams.set("country", "Brazil"); url.searchParams.set("q", point.name.trim());
@@ -64,7 +69,7 @@ export async function POST(request: NextRequest) {
   }
   if (input?.action === "lookup") {
     const db = getSupabase();
-    if (!db) return json({ error: "Banco ainda não configurado. Siga o README para conectar o Supabase." }, 503);
+    if (!db) return json({ error: DATABASE_CONFIGURATION_ERROR }, 503);
     const code = String(input.code || "").trim().toUpperCase();
     const cpf = String(input.cpf || "");
     if (!code || !validCpfShape(cpf)) return json({ error: "Informe o código do link e um CPF válido." }, 400);
@@ -78,7 +83,7 @@ export async function POST(request: NextRequest) {
     return json({ error: "Entre com seu e-mail e senha para continuar." }, 401);
   }
   const db = getSupabase();
-  if (!db) return json({ error: "Banco ainda não configurado. Siga o README para conectar o Supabase." }, 503);
+  if (!db) return json({ error: DATABASE_CONFIGURATION_ERROR }, 503);
   const { customerName, cpf, origin, destination, driverName, stops = [] } = input as {
     customerName: string; cpf: string; origin: GeoInput; destination: GeoInput; driverName: string; stops: (GeoInput & { dwell_minutes?: number })[];
   };
@@ -135,7 +140,10 @@ export async function POST(request: NextRequest) {
         const { error: cleanupError } = await db.storage.from(PHOTO_BUCKET).remove([photoPath]);
         if (cleanupError) return json({ error: "Não foi possível salvar a entrega nem remover a foto enviada." }, 500);
       }
-      return json({ error: "Não foi possível salvar a entrega no banco." }, 500);
+      if (error.code === "42P01" || error.code === "42703") {
+        return json({ error: "A estrutura do banco está incompleta. Execute as migrations 001 e 002 do projeto no SQL Editor do Supabase." }, 500);
+      }
+      return json({ error: "Não foi possível salvar a entrega no Supabase. Confira a chave secreta SUPABASE_SERVICE_ROLE_KEY e se as migrations 001 e 002 foram executadas." }, 500);
     }
     return json({ shipment: data }, 201);
   } catch (error) {
