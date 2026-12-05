@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type * as Lf from "leaflet";
 import { useParams } from "next/navigation";
@@ -8,6 +8,7 @@ import type { Shipment, Stop } from "@/lib/domain";
 
 type City = { name: string; coordinates: [number, number] };
 type MunicipalityOption = { name: string; uf: string; label: string; coordinates: [number, number] };
+type AdminTracking = Pick<Shipment, "tracking_code" | "customer_name" | "origin_name" | "destination_name" | "created_at"> & { tracking_active: boolean };
 const CITIES: City[] = [
   { name: "Sapiranga, RS", coordinates: [-50.995, -29.638] },
   { name: "Curitiba, PR", coordinates: [-49.271, -25.429] },
@@ -141,6 +142,10 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
   const [stopOptions, setStopOptions] = useState<MunicipalityOption[]>([]);
   const [routeSuggestions, setRouteSuggestions] = useState<MunicipalityOption[]>([]);
   const [suggestionsBusy, setSuggestionsBusy] = useState(false);
+  const [adminShipments, setAdminShipments] = useState<AdminTracking[]>([]);
+  const [adminListBusy, setAdminListBusy] = useState(false);
+  const [adminListHasMore, setAdminListHasMore] = useState(false);
+  const [adminListError, setAdminListError] = useState("");
   const [adminEmail, setAdminEmail] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [created, setCreated] = useState("");
@@ -154,6 +159,26 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
   const atStop = progress.speed === 0 && progress.progress < 1;
   const travelledKm = Math.round(progress.travelled * 10) / 10;
   const remainingKm = Math.max(0, Math.round(progress.total * 10) / 10 - travelledKm);
+
+  const loadAdminShipments = useCallback(async (offset: number, replace: boolean) => {
+    setAdminListBusy(true);
+    setAdminListError("");
+    try {
+      const response = await fetch("/api/shipments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "admin-list", offset }),
+      });
+      const body: { shipments: AdminTracking[]; hasMore: boolean; error?: string } = await response.json();
+      if (!response.ok) throw new Error(body.error || "Não foi possível carregar os rastreamentos.");
+      setAdminShipments((current) => replace ? body.shipments : [...current, ...body.shipments]);
+      setAdminListHasMore(body.hasMore);
+    } catch (error) {
+      setAdminListError(error instanceof Error ? error.message : "Não foi possível carregar os rastreamentos.");
+    } finally {
+      setAdminListBusy(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!driverPhoto) { setDriverPhotoPreview(""); return; }
@@ -187,6 +212,16 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
     });
     return () => { active = false; };
   }, [adminRoute]);
+
+  useEffect(() => {
+    if (!admin) {
+      setAdminShipments([]);
+      setAdminListHasMore(false);
+      setAdminListError("");
+      return;
+    }
+    void loadAdminShipments(0, true);
+  }, [admin, loadAdminShipments]);
 
   useEffect(() => {
     let active = true;
@@ -402,13 +437,79 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
     }
   }
 
-  async function copyShipmentLink() {
-    const link = window.location.origin + "/rastreio/" + encodeURIComponent(created);
+  async function writeTrackingLink(trackingCode: string) {
+    const link = window.location.origin + "/rastreio/" + encodeURIComponent(trackingCode);
     try {
       await navigator.clipboard.writeText(link);
-      setLinkCopied(true);
+      return true;
     } catch {
-      setMessage("Não foi possível copiar o link. Abra-o e copie o endereço do navegador.");
+      return false;
+    }
+  }
+
+  async function copyShipmentLink() {
+    const copied = await writeTrackingLink(created);
+    setLinkCopied(copied);
+    if (!copied) setMessage("Não foi possível copiar o link. Abra-o e copie o endereço do navegador.");
+  }
+
+  async function copyAdminTrackingLink(trackingCode: string) {
+    const copied = await writeTrackingLink(trackingCode);
+    setMessage(copied ? "Link copiado para a área de transferência." : "Não foi possível copiar o link.");
+  }
+
+  async function updateTrackingAccess(shipment: AdminTracking) {
+    const trackingActive = !shipment.tracking_active;
+    setBusy(true);
+    setMessage("");
+    try {
+      const response = await fetch("/api/shipments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "admin-set-tracking-active",
+          trackingCode: shipment.tracking_code,
+          trackingActive,
+        }),
+      });
+      const body: { shipment?: { tracking_active: boolean }; error?: string } = await response.json();
+      if (!response.ok || !body.shipment) throw new Error(body.error || "Não foi possível atualizar o link.");
+      const updatedTrackingActive = body.shipment.tracking_active;
+      setAdminShipments((current) => current.map((item) =>
+        item.tracking_code === shipment.tracking_code
+          ? { ...item, tracking_active: updatedTrackingActive }
+          : item,
+      ));
+      setMessage(trackingActive ? "Link reativado." : "Link desativado; o cliente não pode mais consultá-lo.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Não foi possível atualizar o link.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteAdminTracking(shipment: AdminTracking) {
+    const confirmed = window.confirm(
+      "Excluir permanentemente o rastreamento de " + shipment.customer_name +
+      "? O cliente não poderá mais consultar este link.",
+    );
+    if (!confirmed) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const response = await fetch("/api/shipments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "admin-delete", trackingCode: shipment.tracking_code }),
+      });
+      const body: { deleted?: boolean; warning?: string | null; error?: string } = await response.json();
+      if (!response.ok || !body.deleted) throw new Error(body.error || "Não foi possível excluir o rastreamento.");
+      setAdminShipments((current) => current.filter((item) => item.tracking_code !== shipment.tracking_code));
+      setMessage(body.warning || "Rastreamento excluído; o link não pode mais ser consultado.");
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Não foi possível excluir o rastreamento.");
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -422,6 +523,7 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
       const r = await fetch("/api/shipments", { method: "POST", body: payload });
       const body = await r.json(); if (!r.ok) throw new Error(body.error || "Não foi possível criar.");
       setCreated(body.shipment.tracking_code);
+      await loadAdminShipments(0, true);
     } catch (e) { setMessage(e instanceof Error ? e.message : "Erro ao criar entrega."); }
     finally { setBusy(false); }
   }
@@ -460,6 +562,28 @@ export default function Home({ adminPage = false }: { adminPage?: boolean } = {}
         <p className="fineprint">A viagem fica salva no Supabase. Ao consultar depois, o rastreamento retoma o ponto correspondente à data de início.</p>
       </form>
       <aside className="admin-aside"><div className="aside-icon"><Truck size={26}/></div><h3>Da origem ao destino, com cada parada no caminho.</h3><p>A rota é calculada pelas estradas do mapa. O andamento usa o horário inicial da viagem, então continua avançando com o site fechado.</p>{["Defina origem, destino, motorista e paradas.", "Compartilhe o link exclusivo com o cliente.", "O cliente confirma o CPF para acessar a entrega."].map((x, i) => <div className="aside-step" key={x}><span>{i + 1}</span>{x}</div>)}<div className="storage">🔒 Dados persistidos no Supabase. O CPF é armazenado como hash.</div></aside>
+      <section className="admin-records">
+        <div className="admin-records-header">
+          <div><span className="eyebrow">RASTREAMENTOS</span><h2>Links gerados</h2><p>Links ativos permitem consulta; links inativos ficam bloqueados para o cliente.</p></div>
+          <span>{adminShipments.length} carregados</span>
+        </div>
+        {adminListError ? <p className="admin-records-error" role="alert">{adminListError}</p> : adminShipments.length ? <div className="admin-tracking-list">
+          {adminShipments.map((shipment) => <article className="admin-tracking-card" key={shipment.tracking_code}>
+            <div className="admin-tracking-main">
+              <div><b>{shipment.customer_name}</b><small>{shipment.origin_name} → {shipment.destination_name}</small></div>
+              <span className={"tracking-badge " + (shipment.tracking_active ? "active" : "inactive")}>{shipment.tracking_active ? "ATIVO" : "INATIVO"}</span>
+            </div>
+            <div className="admin-tracking-meta"><span>#{shipment.tracking_code}</span><span>{shipment.created_at ? new Date(shipment.created_at).toLocaleString("pt-BR") : "Data indisponível"}</span></div>
+            <div className="admin-tracking-actions">
+              <a href={"/rastreio/" + encodeURIComponent(shipment.tracking_code)} target="_blank" rel="noreferrer">Abrir link</a>
+              <button type="button" disabled={busy} onClick={() => copyAdminTrackingLink(shipment.tracking_code)}>Copiar link</button>
+              <button type="button" disabled={busy} onClick={() => updateTrackingAccess(shipment)}>{shipment.tracking_active ? "Desativar" : "Reativar"}</button>
+              <button type="button" className="delete" disabled={busy} onClick={() => deleteAdminTracking(shipment)}>Excluir</button>
+            </div>
+          </article>)}
+        </div> : <p className="admin-records-empty">{adminListBusy ? "Carregando links…" : "Nenhum rastreamento foi gerado ainda."}</p>}
+        {adminListHasMore && <button className="load-more-links" type="button" disabled={adminListBusy} onClick={() => loadAdminShipments(adminShipments.length, false)}>{adminListBusy ? "Carregando…" : "Carregar mais links"}</button>}
+      </section>
     </section> : adminAuthStatus === "checking" ? <div className="admin-checking">Verificando sessão administrativa…</div> : <section className="admin-login"><form className="admin-form" onSubmit={loginAdmin}>
       <div className="panel-title"><div><span className="eyebrow">ACESSO RESTRITO</span><h2>Entrar no painel</h2></div><ShieldCheck size={22}/></div>
       <label>E-mail<input type="email" required autoComplete="username" value={adminEmail} onChange={(event) => setAdminEmail(event.target.value)} placeholder="seu@email.com"/></label>

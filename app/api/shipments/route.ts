@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 240;
 type GeoInput = { name: string; coordinates?: [number, number] | null };
 const PHOTO_BUCKET = "driver-photos";
+const ADMIN_LIST_PAGE_SIZE = 100;
 const PHOTO_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" } as const;
 function json(data: unknown, status = 200, headers: Record<string, string> = {}) {
   return Response.json(data, { status, headers: { "Cache-Control": "no-store", ...headers } });
@@ -73,7 +74,7 @@ export async function POST(request: NextRequest) {
     const code = String(input.code || "").trim().toUpperCase();
     const cpf = String(input.cpf || "");
     if (!code || !validCpfShape(cpf)) return json({ error: "Informe o código do link e um CPF válido." }, 400);
-    const { data, error } = await db.from("shipments").select("id,tracking_code,customer_name,origin_name,destination_name,origin_coordinates,destination_coordinates,driver_name,driver_photo_url,vehicle_label,route_geojson,stops,distance_km,duration_hours,started_at,status,created_at").eq("tracking_code", code).eq("cpf_hash", cpfHash(cpf)).limit(1);
+    const { data, error } = await db.from("shipments").select("id,tracking_code,customer_name,origin_name,destination_name,origin_coordinates,destination_coordinates,driver_name,driver_photo_url,vehicle_label,route_geojson,stops,distance_km,duration_hours,started_at,status,created_at").eq("tracking_code", code).eq("tracking_active", true).eq("cpf_hash", cpfHash(cpf)).limit(1);
     if (error) return json({ error: "Não foi possível consultar agora." }, 500);
     if (!data?.length) return json({ error: "Não foi possível confirmar o acesso a esta entrega." }, 404);
     return json({ shipments: data });
@@ -84,6 +85,77 @@ export async function POST(request: NextRequest) {
   }
   const db = getSupabase();
   if (!db) return json({ error: DATABASE_CONFIGURATION_ERROR }, 503);
+  if (input.action === "admin-list") {
+    const offset = Number(input.offset ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0) return json({ error: "Página inválida." }, 400);
+    const { data, error } = await db.from("shipments")
+      .select("tracking_code,customer_name,origin_name,destination_name,tracking_active,created_at")
+      .order("created_at", { ascending: false })
+      .range(offset, offset + ADMIN_LIST_PAGE_SIZE);
+    if (error) {
+      if (error.code === "42703") return json({ error: "A estrutura do banco está desatualizada. Execute a migration 003_shipment_tracking_activation.sql no Supabase." }, 500);
+      return json({ error: "Não foi possível carregar os rastreamentos." }, 500);
+    }
+    const rows = data || [];
+    return json({
+      shipments: rows.slice(0, ADMIN_LIST_PAGE_SIZE),
+      hasMore: rows.length > ADMIN_LIST_PAGE_SIZE,
+    });
+  }
+  if (input.action === "admin-set-tracking-active") {
+    const trackingCode = String(input.trackingCode || "").trim().toUpperCase();
+    if (!trackingCode || typeof input.trackingActive !== "boolean") {
+      return json({ error: "Informe o código e o novo estado do link." }, 400);
+    }
+    const { data, error } = await db.from("shipments")
+      .update({ tracking_active: input.trackingActive })
+      .eq("tracking_code", trackingCode)
+      .select("tracking_code,tracking_active")
+      .maybeSingle();
+    if (error) {
+      if (error.code === "42703") return json({ error: "A estrutura do banco está desatualizada. Execute a migration 003_shipment_tracking_activation.sql no Supabase." }, 500);
+      return json({ error: "Não foi possível atualizar o estado do link." }, 500);
+    }
+    if (!data) return json({ error: "Entrega não encontrada." }, 404);
+    return json({ shipment: data });
+  }
+  if (input.action === "admin-delete") {
+    const trackingCode = String(input.trackingCode || "").trim().toUpperCase();
+    if (!trackingCode) return json({ error: "Informe o código do rastreamento." }, 400);
+    const { data: existing, error: lookupError } = await db.from("shipments")
+      .select("tracking_code,driver_photo_url")
+      .eq("tracking_code", trackingCode)
+      .maybeSingle();
+    if (lookupError) return json({ error: "Não foi possível localizar a entrega para exclusão." }, 500);
+    if (!existing) return json({ error: "Entrega não encontrada." }, 404);
+    const { data: deleted, error: deleteError } = await db.from("shipments")
+      .delete()
+      .eq("tracking_code", trackingCode)
+      .select("tracking_code")
+      .maybeSingle();
+    if (deleteError) return json({ error: "Não foi possível excluir a entrega." }, 500);
+    if (!deleted) return json({ error: "Entrega não encontrada." }, 404);
+
+    let warning: string | null = null;
+    if (existing.driver_photo_url) {
+      try {
+        const projectOrigin = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL || "").origin;
+        const photoUrl = new URL(existing.driver_photo_url);
+        const marker = "/storage/v1/object/public/" + PHOTO_BUCKET + "/";
+        const markerIndex = photoUrl.pathname.indexOf(marker);
+        if (photoUrl.origin !== projectOrigin || markerIndex < 0) {
+          warning = "Entrega excluída, mas não foi possível identificar a foto para removê-la.";
+        } else {
+          const photoPath = decodeURIComponent(photoUrl.pathname.slice(markerIndex + marker.length));
+          const { error: photoError } = await db.storage.from(PHOTO_BUCKET).remove([photoPath]);
+          if (photoError) warning = "Entrega excluída, mas não foi possível remover a foto do motorista.";
+        }
+      } catch {
+        warning = "Entrega excluída, mas não foi possível remover a foto do motorista.";
+      }
+    }
+    return json({ deleted: true, warning });
+  }
   const { customerName, cpf, origin, destination, driverName, stops = [] } = input as {
     customerName: string; cpf: string; origin: GeoInput; destination: GeoInput; driverName: string; stops: (GeoInput & { dwell_minutes?: number })[];
   };

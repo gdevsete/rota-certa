@@ -9,7 +9,7 @@ Cada viagem salva no Supabase o horário de início, a rota calculada, as parada
 ## Configurar o banco Supabase
 
 1. Crie um projeto no Supabase.
-2. Abra **SQL Editor** e execute, nessa ordem, `supabase/migrations/001_shipments.sql` e `supabase/migrations/002_driver_photos_and_unloading.sql`.
+2. Abra **SQL Editor** e execute, nessa ordem, `supabase/migrations/001_shipments.sql`, `supabase/migrations/002_driver_photos_and_unloading.sql` e `supabase/migrations/003_shipment_tracking_activation.sql`.
 3. Em **Project Settings → API**, copie a Project URL e a chave **service_role**. Nunca coloque a service role key em código público.
 4. Configure `ADMIN_EMAIL`, uma senha forte e única em `ADMIN_PASSWORD` e `ADMIN_ALLOWED_IPS` com seu IP público. Gere `CPF_HASH_SECRET` com pelo menos 32 bytes aleatórios. Você pode gerar a chave localmente com `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"`. Não compartilhe nem publique esses valores.
 5. Opcionalmente configure `NOMINATIM_EMAIL` com um endereço de contato.
@@ -46,7 +46,7 @@ O cadastro pesquisa os 5.571 municípios listados pela API de localidades do [IB
 ## Escopo atual
 
 - A posição, as paradas e a previsão são estimadas usando estrada real e duração prevista; o caminhão não representa a localização GPS em tempo real de um veículo.
-- O painel em `/admin` exige um IP público autorizado em `ADMIN_ALLOWED_IPS`, o e-mail e a senha configurados no ambiente e cria uma sessão assinada em cookie HttpOnly, SameSite=Strict, com validade de oito horas. A API também exige o IP autorizado e a sessão para criar entregas.
+- O painel em `/admin` exige um IP público autorizado em `ADMIN_ALLOWED_IPS`, o e-mail e a senha configurados no ambiente e cria uma sessão assinada em cookie HttpOnly, SameSite=Strict, com validade de oito horas. A API também exige o IP autorizado e a sessão para criar e gerenciar entregas. Links podem ser desativados e reativados; a exclusão remove a entrega do banco e impede novas consultas pelo link.
 - O CPF é validado e armazenado como HMAC com chave secreta; o número em texto não é salvo no banco. A consulta por CPF é enviada no corpo de uma requisição POST, não na URL.
 - Cada página privada consulta uma única entrega pelo código do link e pelo hash do CPF. Não há consulta pública por código isolado nem busca de entregas apenas pelo CPF.
 
